@@ -182,3 +182,62 @@ def test_rainbow_hue_glides_toward_target_not_snap():
     hN = _out_hue(last[0])
     assert 0.0 < h1 < 0.33
     assert abs(hN - 0.33) < 0.02
+
+
+def _c(frame, dt=0.05, n=8, channels=4):
+    return RenderContext(time=frame * dt, frame=frame, dt=dt,
+                         positions=np.linspace(0, 1, n), n=n, channels=channels)
+
+
+def test_flash_is_dark_until_triggered_then_white_on_w():
+    f = registry.build("flash", white=1.0, decay=0.2)
+    assert f.render(_c(0)).max() == 0.0
+    f.set("trigger", 1.0)
+    out = f.render(_c(1))
+    assert out[:, 3].min() == pytest.approx(0.75) and out[:, :3].max() == 0.0
+
+
+def test_flash_has_no_glide():
+    f = registry.build("flash", decay=0.2)
+    f.set("trigger", 1.0)
+    frames = [f.render(_c(i)).max() for i in range(1, 6)]
+    assert frames[3] == 0.0 and frames[4] == 0.0
+
+
+def test_flash_trigger_value_is_the_level_and_gain_scales_it():
+    f = registry.build("flash", hue=0.0, hold=1.0)
+    f.set("trigger", 0.5); f.set("gain", 0.4)
+    assert f.render(_c(1))[0, 0] == pytest.approx(0.2)
+
+
+def test_flash_hold_latches_and_zero_releases():
+    f = registry.build("flash", hue=1 / 3, hold=-1.0, decay=0.1)
+    f.set("trigger", 1.0)
+    assert f.render(_c(1, dt=5.0))[0, 1] == pytest.approx(1.0)
+    f.set("trigger", 0.0)
+    assert f.render(_c(2, dt=0.1)).max() == 0.0
+
+
+def test_flash_white_on_a_three_channel_surface_lights_rgb():
+    f = registry.build("flash", white=1.0, hold=1.0)
+    f.set("trigger", 1.0)
+    np.testing.assert_allclose(f.render(_c(1, channels=3))[0], [1.0, 1.0, 1.0])
+
+
+def test_fill_fraction_lights_from_the_start_and_end():
+    f = registry.build("fill", white=1.0)
+    f.set("fraction", 0.5)
+    np.testing.assert_allclose(f.render(_c(0))[:, 3], [1, 1, 1, 1, 0, 0, 0, 0])
+    g = registry.build("fill", white=1.0, origin="end", fraction=0.25)
+    np.testing.assert_allclose(g.render(_c(0))[:, 3], [0, 0, 0, 0, 0, 0, 1, 1])
+
+
+@pytest.mark.parametrize("name", ["flash", "fill"])
+def test_new_presets_reject_unknown_params(name):
+    with pytest.raises(KeyError):
+        registry.build(name, huue=0.5)
+
+
+def test_param_names_are_the_lane_dests():
+    assert registry.build("flash").param_names() == {"trigger", "hue", "white", "gain"}
+    assert registry.build("fill").param_names() == {"fraction", "hue", "white", "gain"}

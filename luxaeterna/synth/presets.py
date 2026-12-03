@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from . import registry
 from .ugens import (Const, Envelope, Bloom, Fill, Rainbow, SegmentLevel, Smooth,
-                    HueColor, hsv_to_rgb)
+                    HueColor, hsv_to_rgb, Shot, Product, ColorMix, Span)
 from .instrument import LightInstrument, LightSynth, Param
 
 
@@ -101,3 +101,48 @@ def _make_rainbow(**params) -> LightInstrument:
 
 
 registry.register("rainbow", _make_rainbow)
+
+
+_FLASH_PARAMS = frozenset({"hue", "white", "attack", "hold", "decay", "gain"})
+
+
+def _make_flash(**params) -> LightInstrument:
+    unknown = set(params) - _FLASH_PARAMS
+    if unknown:                    # reject typo'd manifest params, don't discard them
+        raise KeyError(f"unknown flash param(s) {sorted(unknown)} "
+                       f"(known: {sorted(_FLASH_PARAMS)})")
+    # No Smooth anywhere: the envelope times are exactly the params given.
+    shot = Shot(float(params.get("attack", 0.0)), float(params.get("hold", 0.0)),
+                float(params.get("decay", 0.2)))
+    hue = Const(float(params.get("hue", 0.0)))
+    white = Const(float(params.get("white", 0.0)))
+    gain = Const(float(params.get("gain", 1.0)))
+    exposed = {"trigger": Param("trigger", shot), "hue": Param("hue", hue),
+               "white": Param("white", white), "gain": Param("gain", gain)}
+    return LightInstrument(Fill(Product(shot, gain), ColorMix(hue, white)), exposed)
+
+
+registry.register("flash", _make_flash)
+
+
+_FILL_PARAMS = frozenset({"hue", "white", "origin", "fraction", "gain"})
+
+
+def _make_fill(**params) -> LightInstrument:
+    unknown = set(params) - _FILL_PARAMS
+    if unknown:                    # reject typo'd manifest params, don't discard them
+        raise KeyError(f"unknown fill param(s) {sorted(unknown)} "
+                       f"(known: {sorted(_FILL_PARAMS)})")
+    fraction = Const(float(params.get("fraction", 0.0)))
+    hue = Const(float(params.get("hue", 0.0)))
+    white = Const(float(params.get("white", 0.0)))
+    gain = Const(float(params.get("gain", 1.0)))
+    # Gain scales the colour; Span clips the result to 0..1.
+    out = Span(fraction, Product(ColorMix(hue, white), gain),
+               origin=str(params.get("origin", "start")))
+    exposed = {"fraction": Param("fraction", fraction), "hue": Param("hue", hue),
+               "white": Param("white", white), "gain": Param("gain", gain)}
+    return LightInstrument(out, exposed)
+
+
+registry.register("fill", _make_fill)
