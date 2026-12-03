@@ -112,7 +112,7 @@ Settable params: `trigger`, `hue`, `white`, `gain`.
 ## sparkle
 
 Random pixel flashes. Each frame, each dark pixel ignites to full with
-probability `density * rate * dt` (capped at 1), then falls linearly to dark
+probability `density * rate * min(dt, decay)` (capped at 1), then falls linearly to dark
 over `decay` seconds. It is seeded, so a given `seed` repeats exactly. At
 `density` 0 nothing ignites.
 
@@ -167,7 +167,7 @@ there. A chase with no `rate` lane runs at the build rate.
 
 `tests/synth/test_end_to_end.py::test_render_cost_of_a_full_tower_session`
 builds a 196 px RGBW surface with zones `bar`, `resp1` to `resp4` and `primary`,
-and 14 instruments, all lit: a white flash on `primary`, four responder
+and 14 instruments, all triggered (the two sweeps park their band off-zone and draw zeros, but run their full compute path): a white flash on `primary`, four responder
 flashes, a bar fill, two sweeps, a sparkle, a chase, a bar flash, a rainbow and
 two more flashes. It times 200 `render_into` calls after warm-up.
 
