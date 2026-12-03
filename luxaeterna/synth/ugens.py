@@ -443,3 +443,120 @@ class Noise(LightUgen):
         intensity = 0.5 + 0.5 * np.sin(2 * np.pi * phase)
         color = _broadcast_color(self._color.render(ctx), 1, ctx.channels)[0]
         return np.clip(intensity[:, None] * color[None, :], 0.0, 1.0)
+
+
+def _level_color(level: np.ndarray, color_val, ctx: RenderContext) -> np.ndarray:
+    """Per-pixel ``level`` (shape ``(n,)``) times a colour padded to ``ctx.channels``."""
+    color = _broadcast_color(color_val, 1, ctx.channels)[0]
+    return np.clip(level[:, None] * color[None, :], 0.0, 1.0)
+
+
+class Span(LightUgen):
+    """Pixels lit from one end: pixel ``i`` of ``n`` has level
+    ``clip(fraction * n - i, 0, 1)`` (mirrored for ``origin="end"``)."""
+
+    rate = "field"
+
+    def __init__(self, fraction, color, origin: str = "start") -> None:
+        super().__init__()
+        if origin not in ("start", "end"):
+            raise ValueError(f"origin must be 'start' or 'end', got {origin!r}")
+        self._fraction = as_ugen(fraction)
+        self._color = as_ugen(color)
+        self._origin = origin
+
+    def _compute(self, ctx: RenderContext) -> np.ndarray:
+        fraction = float(np.asarray(self._fraction.render(ctx)))
+        idx = np.arange(ctx.n, dtype=float)
+        if self._origin == "end":
+            idx = idx[::-1]
+        level = np.clip(fraction * ctx.n - idx, 0.0, 1.0)
+        return _level_color(level, self._color.render(ctx), ctx)
+
+
+class Band(LightUgen):
+    """A triangular band ``width`` wide (zone fractions) whose centre travels from
+    ``-width / 2`` to ``1 + width / 2`` over ``duration`` seconds of the shot's
+    elapsed time, scaled by the shot's output. Dark when the shot is idle."""
+
+    rate = "field"
+
+    def __init__(self, shot: Shot, color, width: float, duration: float,
+                 direction: str = "up") -> None:
+        super().__init__()
+        if direction not in ("up", "down"):
+            raise ValueError(f"direction must be 'up' or 'down', got {direction!r}")
+        self._shot = shot
+        self._color = as_ugen(color)
+        self._width = float(width)
+        self._duration = float(duration)
+        self._direction = direction
+
+    def _compute(self, ctx: RenderContext) -> np.ndarray:
+        level = float(np.asarray(self._shot.render(ctx)))  # advances the shot first
+        dark = np.zeros((ctx.n, ctx.channels))
+        if not self._shot.active or level <= 0.0 or self._duration <= 0.0 or self._width <= 0.0:
+            return dark
+        progress = self._shot.elapsed / self._duration
+        if progress > 1.0:
+            return dark
+        if self._direction == "down":
+            progress = 1.0 - progress
+        centre = -self._width / 2 + progress * (1.0 + self._width)
+        x = (np.arange(ctx.n) + 0.5) / ctx.n
+        profile = np.clip(1.0 - np.abs(x - centre) / (self._width / 2), 0.0, 1.0)
+        return _level_color(level * profile, self._color.render(ctx), ctx)
+
+
+class Sparkle(LightUgen):
+    """Random pixel flashes: each frame each dark pixel ignites to 1.0 with
+    probability ``density * rate * dt`` (capped at 1), then falls linearly to 0
+    over ``decay`` seconds. Seeded, so a given seed repeats exactly."""
+
+    rate = "field"
+
+    def __init__(self, density, color, seed: int = 0, rate: float = 8.0,
+                 decay: float = 0.15) -> None:
+        super().__init__()
+        self._density = as_ugen(density)
+        self._color = as_ugen(color)
+        self._rng = np.random.default_rng(seed)
+        self._ignite_rate = float(rate)
+        self._decay = float(decay)
+        self._levels = np.zeros(0)
+
+    def _compute(self, ctx: RenderContext) -> np.ndarray:
+        if self._levels.shape[0] != ctx.n:
+            self._levels = np.zeros(ctx.n)
+        density = float(np.asarray(self._density.render(ctx)))
+        p = min(1.0, max(0.0, density * self._ignite_rate * ctx.dt))
+        draws = self._rng.random(ctx.n)          # always drawn, so a seed repeats
+        ignite = (self._levels <= 0.0) & (draws < p)
+        step = 1.0 if self._decay <= 0.0 else ctx.dt / self._decay
+        self._levels = np.maximum(self._levels - step, 0.0)
+        self._levels[ignite] = 1.0
+        return _level_color(self._levels, self._color.render(ctx), ctx)
+
+
+class Steps(LightUgen):
+    """The zone split into ``segments`` equal runs; the lit run is
+    ``floor(shot.elapsed * rate) % segments``, at the shot's output level."""
+
+    rate = "field"
+
+    def __init__(self, shot: Shot, color, segments: int, rate) -> None:
+        super().__init__()
+        if int(segments) < 1:
+            raise ValueError(f"segments must be at least 1, got {segments!r}")
+        self._shot = shot
+        self._color = as_ugen(color)
+        self._segments = int(segments)
+        self._step_rate = as_ugen(rate)
+
+    def _compute(self, ctx: RenderContext) -> np.ndarray:
+        level = float(np.asarray(self._shot.render(ctx)))  # advances the shot first
+        rate = float(np.asarray(self._step_rate.render(ctx)))
+        lit = int(math.floor(self._shot.elapsed * rate)) % self._segments
+        segment = (np.arange(ctx.n) * self._segments) // ctx.n
+        mask = (segment == lit).astype(float)
+        return _level_color(level * mask, self._color.render(ctx), ctx)

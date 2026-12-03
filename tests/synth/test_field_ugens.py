@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from luxaeterna.synth.signal import RenderContext
 from luxaeterna.synth.ugens import (Const, SolidColor, Gradient,
-                                     PaletteMap, Bloom, Noise, Rainbow, SegmentLevel)
+                                     PaletteMap, Bloom, Noise, Rainbow, SegmentLevel,
+                                     Shot, Span, Band, Sparkle, Steps)
 
 
 def ctx(frame=0, n=8, channels=3, time=0.0, dt=1 / 44):
@@ -88,3 +90,82 @@ def test_segment_level_loop_is_local_time_not_absolute():
     far = [1e6 + f * 0.5 for f in range(5)]
     assert run(near) == run(far)
     assert abs(run(far)[-1] - 0.5) < 1e-6      # wrapped to local 0.5, as before
+
+
+def _ctx(frame, dt, n=8, channels=4):
+    return RenderContext(frame * dt, frame, dt, np.linspace(0, 1, n), n, channels)
+
+
+WHITE = Const([0.0, 0.0, 0.0, 1.0])
+
+def test_span_lights_a_fraction_from_the_start_with_a_partial_edge():
+    out = Span(Const(0.375), WHITE).render(_ctx(0, 0.05, n=8))
+    np.testing.assert_allclose(out[:, 3], [1, 1, 1, 0, 0, 0, 0, 0])
+    out = Span(Const(0.3125), WHITE).render(_ctx(0, 0.05, n=8))
+    assert out[2, 3] == pytest.approx(0.5)
+
+def test_span_from_the_end_is_mirrored():
+    out = Span(Const(0.25), WHITE, origin="end").render(_ctx(0, 0.05, n=8))
+    np.testing.assert_allclose(out[:, 3], [0, 0, 0, 0, 0, 0, 1, 1])
+
+def test_span_full_and_empty_and_one_pixel():
+    assert Span(Const(1.0), WHITE).render(_ctx(0, 0.05, n=8))[:, 3].min() == 1.0
+    assert Span(Const(0.0), WHITE).render(_ctx(0, 0.05, n=8)).max() == 0.0
+    assert Span(Const(0.5), WHITE).render(_ctx(0, 0.05, n=1))[0, 3] == pytest.approx(0.5)
+
+def test_span_rejects_unknown_origin():
+    with pytest.raises(ValueError):
+        Span(Const(0.5), WHITE, origin="middle")
+
+def test_band_travels_up_and_is_dark_before_and_after():
+    shot = Shot(0.0, 1.0, 0.0)
+    band = Band(shot, WHITE, width=0.25, duration=1.0)
+    assert band.render(_ctx(0, 0.05, n=16)).max() == 0.0      # never triggered
+    shot.set_target(1.0)
+    early = band.render(_ctx(1, 0.25, n=16))[:, 3].argmax()
+    late = band.render(_ctx(2, 0.5, n=16))[:, 3].argmax()
+    assert late > early
+    assert band.render(_ctx(3, 0.5, n=16)).max() == 0.0       # past duration
+
+def test_band_down_travels_the_other_way():
+    shot = Shot(0.0, 1.0, 0.0)
+    band = Band(shot, WHITE, width=0.25, duration=1.0, direction="down")
+    shot.set_target(1.0)
+    a = band.render(_ctx(1, 0.25, n=16))[:, 3].argmax()
+    b = band.render(_ctx(2, 0.5, n=16))[:, 3].argmax()
+    assert b < a
+
+def test_sparkle_is_repeatable_dark_at_zero_density_and_bounded():
+    def frames(seed):
+        s = Sparkle(Const(0.5), WHITE, seed=seed)
+        return np.stack([s.render(_ctx(f, 1 / 44, n=32)) for f in range(40)])
+    np.testing.assert_array_equal(frames(7), frames(7))
+    assert not np.array_equal(frames(7), frames(8))
+    assert frames(7).max() <= 1.0 and frames(7).max() > 0.0
+    dark = Sparkle(Const(0.0), WHITE)
+    assert max(dark.render(_ctx(f, 1 / 44, n=32)).max() for f in range(40)) == 0.0
+
+def test_steps_walks_the_segments_and_wraps():
+    shot = Shot(0.0, -1.0, 0.0)
+    steps = Steps(shot, WHITE, segments=4, rate=Const(4.0))
+    shot.set_target(1.0)
+    lit = [steps.render(_ctx(f, 0.25, n=8))[:, 3].nonzero()[0].tolist() for f in range(5)]
+    assert lit == [[2, 3], [4, 5], [6, 7], [0, 1], [2, 3]]
+
+def test_steps_rejects_fewer_than_one_segment():
+    with pytest.raises(ValueError):
+        Steps(Shot(0.0, -1.0, 0.0), WHITE, segments=0, rate=Const(4.0))
+
+def test_one_pixel_zone_never_divides_by_zero():
+    shot = Shot(0.0, -1.0, 0.0); shot.set_target(1.0)
+    for u in (Band(shot, WHITE, 0.25, 1.0), Steps(shot, WHITE, 4, Const(4.0))):
+        assert np.isfinite(u.render(_ctx(0, 0.05, n=1))).all()
+
+def test_new_field_ugens_pad_rgb_color_and_shape_on_rgbw():
+    rgb = Const([1.0, 0.5, 0.2])
+    shot = Shot(0.0, -1.0, 0.0); shot.set_target(1.0)
+    for u in (Span(Const(1.0), rgb), Band(shot, rgb, 0.5, 1.0),
+              Sparkle(Const(1.0), rgb, rate=100.0), Steps(shot, rgb, 2, Const(0.0))):
+        out = u.render(_ctx(0, 0.05, n=6, channels=4))
+        assert out.shape == (6, 4)
+        assert out.min() >= 0.0 and out.max() <= 1.0
