@@ -167,6 +167,112 @@ class SegmentLevel(LightUgen):
         return np.asarray(np.interp(t, self._xs, self._ys))
 
 
+class Shot(LightUgen):
+    """One-shot trapezoid: linear 0 to peak over ``attack``, peak for ``hold``,
+    linear to 0 over ``decay``, then exactly 0. ``set_target(level)`` with
+    level > 0 restarts the shot at that peak (even for an unchanged value);
+    ``set_target(0)`` moves straight to decay from the current level.
+    ``hold < 0`` holds the peak until a 0 arrives."""
+
+    rate = "control"
+    _EPS = 1e-9  # float-accumulation guard so the end of decay is exactly 0.0
+
+    def __init__(self, attack: float, hold: float, decay: float) -> None:
+        super().__init__()
+        self._a, self._h, self._d = float(attack), float(hold), float(decay)
+        self._peak = 0.0
+        self._level = 0.0
+        self._t = 0.0           # seconds since the last trigger above 0
+        self._t_rel = 0.0       # seconds since release (when releasing)
+        self._rel_from = 0.0
+        self._stage = "idle"    # idle | run | release
+
+    def set_target(self, level: float) -> None:
+        level = float(level)
+        if level > 0.0:
+            self._peak = min(1.0, level)
+            self._level = 0.0
+            self._t = 0.0
+            self._stage = "run"
+        elif self._stage == "run":
+            self._rel_from = self._level
+            self._t_rel = 0.0
+            self._stage = "release"
+        self._cache_frame = -1  # invalidate memo
+
+    @property
+    def elapsed(self) -> float:
+        return self._t
+
+    @property
+    def active(self) -> bool:
+        return self._stage != "idle"
+
+    def _compute(self, ctx: RenderContext) -> np.ndarray:
+        if self._stage == "idle":
+            return np.asarray(0.0)
+        self._t += ctx.dt
+        if self._stage == "release":
+            self._t_rel += ctx.dt
+            frac = 1.0 if self._d <= 0 else self._t_rel / self._d
+            self._level = self._rel_from * (1.0 - frac)
+        else:
+            t = self._t
+            if t < self._a:
+                self._level = self._peak * (t / self._a)
+            elif self._h < 0:
+                self._level = self._peak
+            else:
+                td = t - self._a - self._h
+                if td <= 0:
+                    self._level = self._peak
+                else:
+                    frac = 1.0 if self._d <= 0 else td / self._d
+                    self._level = self._peak * (1.0 - frac)
+        if self._level <= 0.0 or (self._stage == "release" and self._t_rel >= self._d - self._EPS) \
+                or (self._stage == "run" and self._h >= 0
+                    and self._t >= self._a + self._h + self._d - self._EPS):
+            self._level = 0.0
+            self._stage = "idle"
+        return np.asarray(self._level)
+
+
+class Product(LightUgen):
+    """Product of its inputs (each passed through ``as_ugen``)."""
+
+    rate = "control"
+
+    def __init__(self, *sources) -> None:
+        super().__init__()
+        self._sources = [as_ugen(s) for s in sources]
+
+    def _compute(self, ctx: RenderContext) -> np.ndarray:
+        out = np.asarray(1.0)
+        for src in self._sources:
+            out = out * np.asarray(src.render(ctx), dtype=float)
+        return out
+
+
+class ColorMix(LightUgen):
+    """Hue + white amount -> colour. On RGBW the white goes to the W channel and
+    the hue colour is dimmed by ``1 - white``; on RGB the white is added to all
+    three channels (clipped)."""
+
+    rate = "control"
+
+    def __init__(self, hue, white) -> None:
+        super().__init__()
+        self._hue, self._white = as_ugen(hue), as_ugen(white)
+
+    def _compute(self, ctx: RenderContext) -> np.ndarray:
+        hue = float(np.asarray(self._hue.render(ctx)))
+        white = float(np.clip(np.asarray(self._white.render(ctx)), 0.0, 1.0))
+        rgb = hsv_to_rgb(hue, 1.0, 1.0)
+        if ctx.channels >= 4:
+            return np.append(rgb * (1.0 - white), white)
+        return np.clip(rgb + white, 0.0, 1.0)
+
+
 class CCReader(LightUgen):
     rate = "control"
 
