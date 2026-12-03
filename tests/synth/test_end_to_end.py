@@ -99,8 +99,9 @@ def _tower_manifest(full: bool) -> dict:
         instruments += [_decl("flash", f"resp{i}", {"hue": _GREEN},
                               (30 + i, "trigger")) for i in range(1, 5)]
         return {"instruments": instruments}
-    # Everything stays lit: flashes hold until a 0 arrives and the sweeps are
-    # long, so the cost is measured with every instrument drawing.
+    # Flashes hold until a 0 arrives. The two sweeps (duration 1e6) park their
+    # band off the zone and draw zeros, but the full compute path still runs,
+    # so the cost figure is valid.
     hold = {"hold": -1.0}
     instruments = [_decl("flash", "primary", {"white": 1.0, **hold}, (20, "trigger"))]
     instruments += [_decl("flash", f"resp{i}", {"hue": _GREEN, **hold},
@@ -201,7 +202,7 @@ def test_primary_and_zone_instruments_add():
 
 def test_render_cost_of_a_full_tower_session():
     # 14 instruments (primary flash, 4 responder flashes, bar fill, 2 sweeps,
-    # sparkle, chase, bar flash, rainbow, 2 spare flashes), everything lit
+    # sparkle, chase, bar flash, rainbow, 2 spare flashes)
     session = _tower_session(full=True)
     mean_ms = _time_renders(session, frames=200)
     print(f"TOWER_RENDER_MEAN_MS {mean_ms:.3f}")

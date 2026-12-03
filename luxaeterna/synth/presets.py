@@ -206,13 +206,16 @@ def _make_chase(**params) -> LightInstrument:
         raise KeyError(f"unknown chase param(s) {sorted(unknown)} "
                        f"(known: {sorted(_CHASE_PARAMS)})")
     shot = Shot(0.0, -1.0, 0.0)    # a trigger above 0 runs it, 0 stops it
-    rate = Const(float(params.get("rate", 4.0)))
+    # The build rate is the maximum (steps per second); the settable `rate` is a
+    # 0..1 scale on it, so a cc lane (0..1) can slow or freeze the chase.
+    scale = Const(1.0)
     hue = Const(float(params.get("hue", 0.0)))
     white = Const(float(params.get("white", 0.0)))
     gain = Const(float(params.get("gain", 1.0)))
     out = Steps(shot, Product(ColorMix(hue, white), gain),
-                segments=int(params.get("segments", 4)), rate=rate)
-    exposed = {"trigger": Param("trigger", shot), "rate": Param("rate", rate),
+                segments=int(params.get("segments", 4)),
+                rate=float(params.get("rate", 4.0)), scale=scale)
+    exposed = {"trigger": Param("trigger", shot), "rate": Param("rate", scale),
                "hue": Param("hue", hue), "white": Param("white", white),
                "gain": Param("gain", gain)}
     return LightInstrument(out, exposed)

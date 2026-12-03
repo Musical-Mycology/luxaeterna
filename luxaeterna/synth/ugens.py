@@ -171,8 +171,9 @@ class Shot(LightUgen):
     """One-shot trapezoid: linear 0 to peak over ``attack``, peak for ``hold``,
     linear to 0 over ``decay``, then exactly 0. ``set_target(level)`` with
     level > 0 restarts the shot at that peak (even for an unchanged value);
-    ``set_target(0)`` moves straight to decay from the current level.
-    ``hold < 0`` holds the peak until a 0 arrives."""
+    ``set_target(0)`` during attack or hold moves straight to decay from the
+    current level; a 0 already in the natural decay (or releasing) changes
+    nothing. ``hold < 0`` holds the peak until a 0 arrives."""
 
     rate = "control"
     _EPS = 1e-9  # float-accumulation guard so the end of decay is exactly 0.0
@@ -194,7 +195,9 @@ class Shot(LightUgen):
             self._level = 0.0
             self._t = 0.0
             self._stage = "run"
-        elif self._stage == "run":
+        elif self._stage == "run" and (self._h < 0 or self._t <= self._a + self._h):
+            # attack or hold (latched hold included): release from here. A 0 that
+            # arrives past hold, in the natural decay, leaves the decay alone.
             self._rel_from = self._level
             self._t_rel = 0.0
             self._stage = "release"
@@ -486,6 +489,10 @@ class Band(LightUgen):
         super().__init__()
         if direction not in ("up", "down"):
             raise ValueError(f"direction must be 'up' or 'down', got {direction!r}")
+        if float(duration) <= 0.0:
+            raise ValueError(f"duration must be > 0, got {duration!r}")
+        if float(width) <= 0.0:
+            raise ValueError(f"width must be > 0, got {width!r}")
         self._shot = shot
         self._color = as_ugen(color)
         self._width = float(width)
@@ -495,7 +502,7 @@ class Band(LightUgen):
     def _compute(self, ctx: RenderContext) -> np.ndarray:
         level = float(np.asarray(self._shot.render(ctx)))  # advances the shot first
         dark = np.zeros((ctx.n, ctx.channels))
-        if not self._shot.active or level <= 0.0 or self._duration <= 0.0 or self._width <= 0.0:
+        if not self._shot.active or level <= 0.0:
             return dark
         progress = self._shot.elapsed / self._duration
         if progress > 1.0:
@@ -529,7 +536,10 @@ class Sparkle(LightUgen):
         if self._levels.shape[0] != ctx.n:
             self._levels = np.zeros(ctx.n)
         density = float(np.asarray(self._density.render(ctx)))
-        p = min(1.0, max(0.0, density * self._ignite_rate * ctx.dt))
+        # A stalled frame must not ignite most of the zone at once: ignition time
+        # is capped at one decay, the longest a spark can live.
+        ignite_dt = ctx.dt if self._decay <= 0.0 else min(ctx.dt, self._decay)
+        p = min(1.0, max(0.0, density * self._ignite_rate * ignite_dt))
         draws = self._rng.random(ctx.n)          # always drawn, so a seed repeats
         ignite = (self._levels <= 0.0) & (draws < p)
         step = 1.0 if self._decay <= 0.0 else ctx.dt / self._decay
@@ -540,11 +550,15 @@ class Sparkle(LightUgen):
 
 class Steps(LightUgen):
     """The zone split into ``segments`` equal runs; the lit run is
-    ``floor(shot.elapsed * rate) % segments``, at the shot's output level."""
+    ``floor(phase) % segments`` at the shot's output level. ``phase`` integrates
+    ``rate * clip(scale, 0, 1)`` steps per second while the shot is active, so a
+    change of rate or scale never moves the lit run, and it restarts at 0 when
+    the shot is retriggered (detected as the shot's ``elapsed`` equalling this
+    frame's ``dt``: it was just reset to 0 and advanced once)."""
 
     rate = "field"
 
-    def __init__(self, shot: Shot, color, segments: int, rate) -> None:
+    def __init__(self, shot: Shot, color, segments: int, rate, scale=1.0) -> None:
         super().__init__()
         if int(segments) < 1:
             raise ValueError(f"segments must be at least 1, got {segments!r}")
@@ -552,11 +566,18 @@ class Steps(LightUgen):
         self._color = as_ugen(color)
         self._segments = int(segments)
         self._step_rate = as_ugen(rate)
+        self._scale = as_ugen(scale)
+        self._phase = 0.0
 
     def _compute(self, ctx: RenderContext) -> np.ndarray:
         level = float(np.asarray(self._shot.render(ctx)))  # advances the shot first
         rate = float(np.asarray(self._step_rate.render(ctx)))
-        lit = int(math.floor(self._shot.elapsed * rate)) % self._segments
+        scale = min(1.0, max(0.0, float(np.asarray(self._scale.render(ctx)))))
+        if self._shot.elapsed <= ctx.dt + 1e-9:            # first frame of a (re)trigger
+            self._phase = 0.0
+        if self._shot.active:
+            self._phase += rate * scale * ctx.dt
+        lit = int(math.floor(self._phase)) % self._segments
         segment = (np.arange(ctx.n) * self._segments) // ctx.n
         mask = (segment == lit).astype(float)
         return _level_color(level * mask, self._color.render(ctx), ctx)

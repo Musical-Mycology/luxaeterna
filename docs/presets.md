@@ -17,11 +17,28 @@ Rules shared by all five:
   value arrives as `d2 / 127`, so 0 to 1.
 - **Triggers.** Setting `trigger` to a value above 0 fires it, at that value as
   the peak (capped at 1), and restarts it even if already running. Setting 0
-  releases it.
+  during attack or hold (a latched `hold` of -1 included) releases it: it falls
+  from the current level over `decay`. A 0 sent while it is already in its
+  natural decay, or already releasing, is ignored.
+  - A trigger is aged by one frame before it is first rendered. With
+    `attack` 0 and `hold` 0 the peak itself is never shown, and the first
+    visible level is about `1 - dt / decay`. Use a `hold` of about one frame
+    (0.025 s at 44 Hz) when a full-level frame matters. A `decay` shorter than
+    one frame is invisible.
+  - A value and then a 0 on the same trigger in the same frame shows nothing.
+    Sending the 0 first and then the value works.
 - **Colour.** `hue` is 0 to 1 around the colour wheel. `white` is 0 to 1: on a
   4-channel (RGBW) fixture the white goes to the W channel and the hue colour is
   dimmed by `1 - white`; on 3 channels the white is added to R, G and B. `gain`
   scales the colour. Output is clipped to 0..1.
+- **Lanes.** A lane may carry a `curve`: `"linear"` (the default, value
+  unchanged) or `"exp"` (value squared). Any other curve is not rejected when
+  the manifest resolves; each cc write on that lane then raises inside the route,
+  is logged as a warning and dropped. Two lanes on one instrument with the same
+  cc source keep only the last. The same cc on several instruments is supported
+  and is how one control scales a whole surface (for example one cc on every
+  instrument's `gain`). `hue` is taken modulo 1, so cc 127 (hue 1.0) wraps to
+  red.
 - **No smoothing.** None of these presets glides a value. A set takes effect on
   the next frame, and times are exactly the params given.
 
@@ -76,10 +93,13 @@ dark. The band centre moves from just before the start to just past the end over
 |---|---|---|
 | `hue` | 0.0 | Colour. |
 | `white` | 0.0 | White amount. |
-| `width` | 0.25 | Band width as a fraction of the zone. |
-| `duration` | 0.5 | Seconds for one pass. |
+| `width` | 0.25 | Band width as a fraction of the zone. Must be > 0. |
+| `duration` | 0.5 | Seconds for one pass. Must be > 0. |
 | `direction` | `"up"` | `"up"` (start to end) or `"down"`. Any other value raises `ValueError`. |
 | `gain` | 1.0 | Colour scale. |
+
+A `duration` or `width` of 0 or less raises `ValueError` when the instrument is
+built.
 
 Settable params: `trigger`, `hue`, `white`, `gain`.
 
@@ -100,7 +120,7 @@ over `decay` seconds. It is seeded, so a given `seed` repeats exactly. At
 |---|---|---|
 | `hue` | 0.0 | Colour. |
 | `white` | 0.0 | White amount. |
-| `seed` | 0 | Random seed. |
+| `seed` | 0 | Random seed. Give each instance its own: instances with the same `seed`, zone size and density twinkle identically. |
 | `rate` | 8.0 | Ignitions per second per pixel at `density` 1. |
 | `decay` | 0.15 | Seconds for a spark to fall to dark. |
 | `density` | 0.0 | Initial density, 0 to 1. |
@@ -116,18 +136,26 @@ Settable params: `density`, `hue`, `white`, `gain`.
 ## chase
 
 The zone is split into `segments` equal runs and one run is lit at a time,
-stepping forward at `rate` steps per second while the trigger is held. A trigger
-above 0 starts it, 0 stops it (dark).
+stepping forward while the trigger is held. A trigger above 0 starts it, 0 stops
+it (dark). Triggering again restarts it at segment 0. With more `segments` than
+pixels some runs are empty, so some frames are dark.
 
 | Build param | Default | Meaning |
 |---|---|---|
 | `hue` | 0.0 | Colour. |
 | `white` | 0.0 | White amount. |
 | `segments` | 4 | Number of runs, at least 1. Fewer raises `ValueError`. |
-| `rate` | 4.0 | Steps per second. |
+| `rate` | 4.0 | Steps per second. This is the maximum: the settable `rate` scales it. |
 | `gain` | 1.0 | Colour scale. |
 
 Settable params: `trigger`, `rate`, `hue`, `white`, `gain`.
+
+The settable `rate` is not steps per second. It is a 0 to 1 scale on the build
+`rate` (clamped to 0..1, default 1.0), which is what a cc lane delivers: cc 127
+runs at the build rate, half of that at half speed, and 0 freezes the chase on
+its current segment, still lit. Position is an accumulated phase, so changing
+the rate never moves the lit run, it only changes how fast it advances from
+there. A chase with no `rate` lane runs at the build rate.
 
 ```json
 {"instrument": "chase", "target": "bar", "params": {"hue": 0.5, "segments": 5},

@@ -241,6 +241,9 @@ def test_new_presets_reject_unknown_params(name):
 def test_param_names_are_the_lane_dests():
     assert registry.build("flash").param_names() == {"trigger", "hue", "white", "gain"}
     assert registry.build("fill").param_names() == {"fraction", "hue", "white", "gain"}
+    assert registry.build("sweep").param_names() == {"trigger", "hue", "white", "gain"}
+    assert registry.build("sparkle").param_names() == {"density", "hue", "white", "gain"}
+    assert registry.build("chase").param_names() == {"trigger", "rate", "hue", "white", "gain"}
 
 
 def test_sweep_moves_across_and_ends_dark():
@@ -288,3 +291,101 @@ def test_chase_runs_while_triggered_and_stops_on_zero():
 def test_more_presets_reject_unknown_params(name):
     with pytest.raises(KeyError):
         registry.build(name, huue=0.5)
+
+
+def _drive(name, **build):
+    inst = registry.build(name, **build)
+    if name == "fill":
+        inst.set("fraction", 1.0)
+    elif name == "sparkle":
+        inst.set("density", 1.0)
+    else:
+        inst.set("trigger", 1.0)
+    return inst
+
+
+def _peak(inst, channels, frames=12, n=16):
+    return max(float(inst.render(_c(f, dt=0.05, n=n, channels=channels)).max())
+               for f in range(frames))
+
+
+@pytest.mark.parametrize("name,extra", [("fill", {}), ("sweep", {"duration": 5.0}),
+                                         ("sparkle", {"rate": 100.0}), ("chase", {})])
+def test_gain_scales_output_and_white_folds_into_rgb(name, extra):
+    full = _drive(name, white=1.0, gain=1.0, **extra)
+    half = _drive(name, white=1.0, gain=1.0, **extra)
+    half.set("gain", 0.5)
+    zero = _drive(name, white=1.0, gain=1.0, **extra)
+    zero.set("gain", 0.0)
+    pf, ph = _peak(full, 4), _peak(half, 4)
+    assert pf > 0.0 and ph == pytest.approx(pf * 0.5)
+    assert _peak(zero, 4) == 0.0
+    rgb = _drive(name, white=1.0, **extra)
+    out = rgb.render(_c(0, dt=0.05, n=16, channels=3))
+    assert out.shape == (16, 3)
+    out = max((rgb.render(_c(f, dt=0.05, n=16, channels=3)) for f in range(1, 8)),
+              key=lambda a: a.max())
+    assert out.max() > 0.0
+    lit = out[out.max(axis=1) > 0]
+    np.testing.assert_allclose(lit[:, 0], lit[:, 1])
+    np.testing.assert_allclose(lit[:, 1], lit[:, 2])
+
+
+def _chase_steps(c, frames, dt=1 / 44):
+    seen = []
+    for f in range(frames):
+        lit = tuple(c.render(_c(f + 1, dt=dt, n=8))[:, 3].nonzero()[0].tolist())
+        if not seen or seen[-1] != lit:
+            seen.append(lit)
+    return seen
+
+
+def test_chase_rate_lane_is_a_zero_to_one_scale_on_the_build_rate():
+    base = registry.build("chase", white=1.0, segments=8, rate=4.0)
+    base.set("trigger", 1.0)
+    reference = _chase_steps(base, 88)
+    assert len(reference) == 8
+    one = registry.build("chase", white=1.0, segments=8, rate=4.0)
+    one.set("trigger", 1.0)
+    one.set("rate", 1.0)                         # a cc at full scale changes nothing
+    assert _chase_steps(one, 88) == reference
+    half = registry.build("chase", white=1.0, segments=8, rate=4.0)
+    half.set("trigger", 1.0)
+    half.set("rate", 0.5)
+    assert 4 <= len(_chase_steps(half, 88)) <= 5
+
+
+def test_chase_rate_zero_freezes_on_the_lit_segment():
+    c = registry.build("chase", white=1.0, segments=4, rate=4.0)
+    c.set("trigger", 1.0)
+    for f in range(3):
+        c.render(_c(f, dt=1 / 44))
+    c.set("rate", 0.0)
+    held = c.render(_c(3, dt=1 / 44))[:, 3].nonzero()[0].tolist()
+    assert held
+    for f in range(4, 60):
+        assert c.render(_c(f, dt=1 / 44))[:, 3].nonzero()[0].tolist() == held
+
+
+def test_chase_rate_change_does_not_move_the_lit_segment_that_frame():
+    c = registry.build("chase", white=1.0, segments=4, rate=4.0)
+    c.set("trigger", 1.0)
+    for f in range(5):
+        before = c.render(_c(f, dt=1 / 44))[:, 3].nonzero()[0].tolist()
+    c.set("rate", 0.3)
+    assert c.render(_c(5, dt=1 / 44))[:, 3].nonzero()[0].tolist() == before
+
+
+def test_chase_retrigger_restarts_at_segment_zero():
+    c = registry.build("chase", white=1.0, segments=4, rate=4.0)
+    c.set("trigger", 1.0)
+    for f in range(3):
+        c.render(_c(f, dt=0.25))
+    c.set("trigger", 1.0)
+    assert c.render(_c(3, dt=1 / 44))[:, 3].nonzero()[0].tolist() == [0, 1]
+
+
+def test_sweep_rejects_non_positive_duration_and_width():
+    for kw in ({"duration": 0.0}, {"duration": -1.0}, {"width": 0.0}, {"width": -0.5}):
+        with pytest.raises(ValueError):
+            registry.build("sweep", **kw)

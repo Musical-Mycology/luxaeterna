@@ -210,6 +210,40 @@ def test_shot_untriggered_is_dark_and_elapsed_zero():
     assert float(s.render(_ctx(0, 0.05))) == 0.0 and s.elapsed == 0.0
 
 
+def test_shot_zero_during_natural_decay_changes_nothing():
+    def run(send_zero):
+        s = Shot(attack=0.0, hold=0.0, decay=0.2)
+        s.set_target(1.0)
+        out = []
+        for f in range(6):                       # t = 0.05 .. 0.30
+            out.append(float(s.render(_ctx(f, 0.05))))
+            if send_zero and f == 2:             # 0 arrives at 0.15 s, mid-decay
+                s.set_target(0.0)
+        return out
+    assert run(True) == run(False)
+    assert run(True)[3] == 0.0                   # dark by 0.2 s
+
+
+def test_shot_zero_during_hold_and_attack_still_releases():
+    s = Shot(attack=0.1, hold=0.2, decay=0.1)
+    s.set_target(1.0)
+    s.render(_ctx(0, 0.05))                      # in attack, level 0.5
+    s.set_target(0.0)
+    assert float(s.render(_ctx(1, 0.05))) == pytest.approx(0.25)
+    h = Shot(attack=0.0, hold=0.2, decay=0.1)
+    h.set_target(1.0)
+    h.render(_ctx(0, 0.05))                      # in hold
+    h.set_target(0.0)
+    assert float(h.render(_ctx(1, 0.05))) == pytest.approx(0.5)
+
+
+def test_shot_value_then_zero_in_one_frame_shows_nothing_even_with_default_times():
+    s = Shot(attack=0.0, hold=0.0, decay=0.2)
+    s.set_target(1.0)
+    s.set_target(0.0)
+    assert _run_frames(s, dt=0.05, frames=4) == [0.0, 0.0, 0.0, 0.0]
+
+
 def test_product_multiplies():
     assert float(Product(Const(0.5), Const(0.4)).render(_ctx(0, 0.05))) == pytest.approx(0.2)
 

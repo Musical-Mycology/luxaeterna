@@ -169,3 +169,82 @@ def test_new_field_ugens_pad_rgb_color_and_shape_on_rgbw():
         out = u.render(_ctx(0, 0.05, n=6, channels=4))
         assert out.shape == (6, 4)
         assert out.min() >= 0.0 and out.max() <= 1.0
+
+
+def test_band_rejects_non_positive_duration_and_width():
+    shot = Shot(0.0, 1.0, 0.0)
+    for kw in ({"width": 0.25, "duration": 0.0}, {"width": 0.25, "duration": -1.0},
+               {"width": 0.0, "duration": 1.0}, {"width": -0.1, "duration": 1.0}):
+        with pytest.raises(ValueError):
+            Band(shot, WHITE, **kw)
+
+
+def test_sparkle_stalled_frame_does_not_ignite_most_pixels():
+    s = Sparkle(Const(0.3), WHITE, seed=1)
+    for f in range(100):                         # settle at steady state
+        s.render(ctx(f, n=196, channels=4, dt=1 / 44))
+    steady = (s.render(ctx(100, n=196, channels=4, dt=1 / 44))[:, 3] > 0).mean()
+    lit = (s.render(ctx(101, n=196, channels=4, dt=0.5))[:, 3] > 0).mean()
+    assert lit < 0.5
+    assert lit < steady + 0.25
+
+
+def test_sparkle_decays_to_zero_within_decay_monotonically():
+    s = Sparkle(Const(1.0), WHITE, seed=2, rate=100.0, decay=0.15)
+    dens = s._density
+    for f in range(5):
+        s.render(ctx(f, n=1, channels=4, dt=1 / 44))
+    dens.set_target(0.0)
+    levels = [float(s.render(ctx(5 + f, n=1, channels=4, dt=1 / 44))[0, 3])
+              for f in range(10)]
+    assert levels[0] > 0.0 or max(levels) == 0.0
+    assert all(b <= a for a, b in zip(levels, levels[1:]))
+    n_frames = int(0.15 * 44) + 1               # decay seconds in frames, rounded up
+    assert levels[n_frames] == 0.0
+
+
+def _steps_rig(rate=4.0, scale=1.0, segments=4, n=8):
+    shot = Shot(0.0, -1.0, 0.0)
+    sc = Const(scale)
+    return shot, sc, Steps(shot, WHITE, segments=segments, rate=rate, scale=sc), n
+
+
+def _lit(steps, frame, dt, n=8):
+    return steps.render(ctx(frame, n=n, channels=4, dt=dt))[:, 3].nonzero()[0].tolist()
+
+
+def test_steps_scale_defaults_to_one_and_is_clamped():
+    shot = Shot(0.0, -1.0, 0.0)
+    shot.set_target(1.0)
+    over = Steps(shot, WHITE, 4, 4.0, scale=Const(5.0))      # clamps to 1.0
+    assert _lit(over, 0, 0.25) == [2, 3]
+    shot2 = Shot(0.0, -1.0, 0.0)
+    shot2.set_target(1.0)
+    under = Steps(shot2, WHITE, 4, 4.0, scale=Const(-3.0))   # clamps to 0.0
+    assert _lit(under, 0, 0.25) == [0, 1]
+    assert _lit(under, 1, 0.25) == [0, 1]
+
+
+def test_steps_scale_freezes_lit_segment_and_rate_change_does_not_move_it():
+    shot, sc, steps, n = _steps_rig()
+    shot.set_target(1.0)
+    for f in range(5):                           # phase 5 * 4/44 = 0.4545, segment 0
+        before = _lit(steps, f, 1 / 44)
+    assert before == [0, 1]
+    sc.set_target(0.25)                          # rate change mid-run
+    assert _lit(steps, 5, 1 / 44) == before
+    sc.set_target(0.0)
+    for f in range(6, 40):
+        assert _lit(steps, f, 1 / 44) == before  # frozen, still lit
+
+
+def test_steps_retrigger_restarts_at_segment_zero():
+    shot, sc, steps, n = _steps_rig()
+    shot.set_target(1.0)
+    for f in range(2):
+        _lit(steps, f, 0.25)
+    assert _lit(steps, 2, 0.25) == [6, 7]        # segment 3
+    shot.set_target(1.0)                         # retrigger
+    assert _lit(steps, 3, 1 / 44) == [0, 1]
+    shot.set_target(1.0)                         # retrigger on the very next frame
+    assert _lit(steps, 4, 1 / 44) == [0, 1]
