@@ -241,3 +241,50 @@ def test_new_presets_reject_unknown_params(name):
 def test_param_names_are_the_lane_dests():
     assert registry.build("flash").param_names() == {"trigger", "hue", "white", "gain"}
     assert registry.build("fill").param_names() == {"fraction", "hue", "white", "gain"}
+
+
+def test_sweep_moves_across_and_ends_dark():
+    s = registry.build("sweep", white=1.0, duration=0.4, width=0.25)
+    assert s.render(_c(0, n=16)).max() == 0.0
+    s.set("trigger", 1.0)
+    a = s.render(_c(1, dt=0.1, n=16))[:, 3].argmax()
+    b = s.render(_c(2, dt=0.2, n=16))[:, 3].argmax()
+    assert b > a
+    assert s.render(_c(3, dt=0.2, n=16)).max() == 0.0
+
+
+def test_sweep_down_and_bad_direction():
+    s = registry.build("sweep", white=1.0, duration=0.4, direction="down")
+    s.set("trigger", 1.0)
+    a = s.render(_c(1, dt=0.1, n=16))[:, 3].argmax()
+    b = s.render(_c(2, dt=0.2, n=16))[:, 3].argmax()
+    assert b < a
+    with pytest.raises(ValueError):
+        registry.build("sweep", direction="sideways")
+
+
+def test_sparkle_follows_density_and_is_seeded():
+    def lit(density, seed=3):
+        s = registry.build("sparkle", white=1.0, seed=seed)
+        s.set("density", density)
+        return sum(s.render(_c(f, dt=1 / 44, n=32))[:, 3].sum() for f in range(60))
+    assert lit(0.0) == 0.0
+    assert lit(1.0) > lit(0.2) > 0.0
+    assert lit(0.5, seed=3) == lit(0.5, seed=3)
+
+
+def test_chase_runs_while_triggered_and_stops_on_zero():
+    c = registry.build("chase", white=1.0, segments=4, rate=4.0)
+    assert c.render(_c(0)).max() == 0.0
+    c.set("trigger", 1.0)
+    first = c.render(_c(1, dt=0.25))[:, 3].nonzero()[0].tolist()
+    second = c.render(_c(2, dt=0.25))[:, 3].nonzero()[0].tolist()
+    assert first != second and len(first) == 2
+    c.set("trigger", 0.0)
+    assert c.render(_c(3, dt=0.25)).max() == 0.0
+
+
+@pytest.mark.parametrize("name", ["sweep", "sparkle", "chase"])
+def test_more_presets_reject_unknown_params(name):
+    with pytest.raises(KeyError):
+        registry.build(name, huue=0.5)
