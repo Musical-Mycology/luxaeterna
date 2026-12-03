@@ -5,7 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from luxaeterna.synth.signal import RenderContext
-from luxaeterna.synth.ugens import Const, Smooth, LFO, Envelope, CCReader, NoteTrigger
+from luxaeterna.synth.ugens import (Const, Smooth, LFO, Envelope, CCReader, NoteTrigger,
+                                    Shot, Product, ColorMix)
 
 
 def ctx(frame, time=0.0, dt=1 / 44, n=4, channels=3):
@@ -160,3 +161,103 @@ def test_time_readers_depend_only_on_absolute_time():
     va = float(a.render(ctx(3, time=1e6 + 0.3)))
     vb = float(b.render(ctx(0, time=1e6 + 0.3)))
     assert va == vb
+
+
+def _ctx(frame, dt, n=4, channels=4):
+    return RenderContext(time=frame * dt, frame=frame, dt=dt,
+                         positions=np.linspace(0, 1, n), n=n, channels=channels)
+
+
+def _run_frames(ugen, dt, frames, channels=4):
+    return [float(ugen.render(_ctx(f, dt, channels=channels))) for f in range(frames)]
+
+
+def test_shot_is_exactly_dark_after_attack_hold_decay():
+    s = Shot(attack=0.0, hold=0.0, decay=0.2)
+    s.set_target(1.0)
+    out = _run_frames(s, dt=0.05, frames=6)          # t = 0.05 .. 0.30
+    assert out[0] == pytest.approx(0.75)
+    assert out[3] == 0.0 and out[4] == 0.0    # dark at 0.20 s, stays dark
+    assert s.active is False
+
+
+def test_shot_holds_until_released_when_hold_is_negative():
+    s = Shot(attack=0.0, hold=-1.0, decay=0.1)
+    s.set_target(0.5)
+    assert _run_frames(s, dt=1.0, frames=5)[-1] == pytest.approx(0.5)
+    s.set_target(0.0)
+    assert float(s.render(_ctx(5, 0.05))) == pytest.approx(0.25)
+    assert float(s.render(_ctx(6, 0.05))) == 0.0
+
+
+def test_shot_retrigger_restarts_and_same_value_fires_again():
+    s = Shot(attack=0.0, hold=0.0, decay=0.2)
+    s.set_target(1.0)
+    _run_frames(s, dt=0.05, frames=2)
+    s.set_target(1.0)                          # same value, mid-envelope
+    assert float(s.render(_ctx(2, 0.05))) == pytest.approx(0.75)
+    assert s.elapsed == pytest.approx(0.05)
+
+
+def test_shot_survives_a_stalled_frame():
+    s = Shot(attack=0.1, hold=0.1, decay=0.1)
+    s.set_target(1.0)
+    assert float(s.render(_ctx(0, 30.0))) == 0.0
+
+
+def test_shot_untriggered_is_dark_and_elapsed_zero():
+    s = Shot(0.0, 0.0, 0.2)
+    assert float(s.render(_ctx(0, 0.05))) == 0.0 and s.elapsed == 0.0
+
+
+def test_shot_zero_during_natural_decay_changes_nothing():
+    def run(send_zero):
+        s = Shot(attack=0.0, hold=0.0, decay=0.2)
+        s.set_target(1.0)
+        out = []
+        for f in range(6):                       # t = 0.05 .. 0.30
+            out.append(float(s.render(_ctx(f, 0.05))))
+            if send_zero and f == 2:             # 0 arrives at 0.15 s, mid-decay
+                s.set_target(0.0)
+        return out
+    assert run(True) == run(False)
+    assert run(True)[3] == 0.0                   # dark by 0.2 s
+
+
+def test_shot_zero_during_hold_and_attack_still_releases():
+    s = Shot(attack=0.1, hold=0.2, decay=0.1)
+    s.set_target(1.0)
+    s.render(_ctx(0, 0.05))                      # in attack, level 0.5
+    s.set_target(0.0)
+    assert float(s.render(_ctx(1, 0.05))) == pytest.approx(0.25)
+    h = Shot(attack=0.0, hold=0.2, decay=0.1)
+    h.set_target(1.0)
+    h.render(_ctx(0, 0.05))                      # in hold
+    h.set_target(0.0)
+    assert float(h.render(_ctx(1, 0.05))) == pytest.approx(0.5)
+
+
+def test_shot_value_then_zero_in_one_frame_shows_nothing_even_with_default_times():
+    s = Shot(attack=0.0, hold=0.0, decay=0.2)
+    s.set_target(1.0)
+    s.set_target(0.0)
+    assert _run_frames(s, dt=0.05, frames=4) == [0.0, 0.0, 0.0, 0.0]
+
+
+def test_product_multiplies():
+    assert float(Product(Const(0.5), Const(0.4)).render(_ctx(0, 0.05))) == pytest.approx(0.2)
+
+
+def test_colormix_white_goes_to_w_on_rgbw():
+    out = ColorMix(Const(0.0), Const(1.0)).render(_ctx(0, 0.05, channels=4))
+    np.testing.assert_allclose(out, [0.0, 0.0, 0.0, 1.0])
+
+
+def test_colormix_white_folds_into_rgb_on_three_channels():
+    out = ColorMix(Const(0.0), Const(1.0)).render(_ctx(0, 0.05, channels=3))
+    np.testing.assert_allclose(out, [1.0, 1.0, 1.0])
+
+
+def test_colormix_hue_only_is_saturated_colour():
+    out = ColorMix(Const(1 / 3), Const(0.0)).render(_ctx(0, 0.05, channels=4))
+    np.testing.assert_allclose(out, [0.0, 1.0, 0.0, 0.0], atol=1e-6)

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from . import registry
 from .ugens import (Const, Envelope, Bloom, Fill, Rainbow, SegmentLevel, Smooth,
-                    HueColor, hsv_to_rgb)
+                    HueColor, hsv_to_rgb, Shot, Product, ColorMix, Span,
+                    Band, Sparkle, Steps)
 from .instrument import LightInstrument, LightSynth, Param
 
 
@@ -101,3 +102,123 @@ def _make_rainbow(**params) -> LightInstrument:
 
 
 registry.register("rainbow", _make_rainbow)
+
+
+_FLASH_PARAMS = frozenset({"hue", "white", "attack", "hold", "decay", "gain"})
+
+
+def _make_flash(**params) -> LightInstrument:
+    unknown = set(params) - _FLASH_PARAMS
+    if unknown:                    # reject typo'd manifest params, don't discard them
+        raise KeyError(f"unknown flash param(s) {sorted(unknown)} "
+                       f"(known: {sorted(_FLASH_PARAMS)})")
+    # No Smooth anywhere: the envelope times are exactly the params given.
+    shot = Shot(float(params.get("attack", 0.0)), float(params.get("hold", 0.0)),
+                float(params.get("decay", 0.2)))
+    hue = Const(float(params.get("hue", 0.0)))
+    white = Const(float(params.get("white", 0.0)))
+    gain = Const(float(params.get("gain", 1.0)))
+    exposed = {"trigger": Param("trigger", shot), "hue": Param("hue", hue),
+               "white": Param("white", white), "gain": Param("gain", gain)}
+    return LightInstrument(Fill(Product(shot, gain), ColorMix(hue, white)), exposed)
+
+
+registry.register("flash", _make_flash)
+
+
+_FILL_PARAMS = frozenset({"hue", "white", "origin", "fraction", "gain"})
+
+
+def _make_fill(**params) -> LightInstrument:
+    unknown = set(params) - _FILL_PARAMS
+    if unknown:                    # reject typo'd manifest params, don't discard them
+        raise KeyError(f"unknown fill param(s) {sorted(unknown)} "
+                       f"(known: {sorted(_FILL_PARAMS)})")
+    fraction = Const(float(params.get("fraction", 0.0)))
+    hue = Const(float(params.get("hue", 0.0)))
+    white = Const(float(params.get("white", 0.0)))
+    gain = Const(float(params.get("gain", 1.0)))
+    # Gain scales the colour; Span clips the result to 0..1.
+    out = Span(fraction, Product(ColorMix(hue, white), gain),
+               origin=str(params.get("origin", "start")))
+    exposed = {"fraction": Param("fraction", fraction), "hue": Param("hue", hue),
+               "white": Param("white", white), "gain": Param("gain", gain)}
+    return LightInstrument(out, exposed)
+
+
+registry.register("fill", _make_fill)
+
+
+_SWEEP_PARAMS = frozenset({"hue", "white", "width", "duration", "direction", "gain"})
+
+
+def _make_sweep(**params) -> LightInstrument:
+    unknown = set(params) - _SWEEP_PARAMS
+    if unknown:                    # reject typo'd manifest params, don't discard them
+        raise KeyError(f"unknown sweep param(s) {sorted(unknown)} "
+                       f"(known: {sorted(_SWEEP_PARAMS)})")
+    duration = float(params.get("duration", 0.5))
+    shot = Shot(0.0, duration, 0.0)
+    hue = Const(float(params.get("hue", 0.0)))
+    white = Const(float(params.get("white", 0.0)))
+    gain = Const(float(params.get("gain", 1.0)))
+    out = Band(shot, Product(ColorMix(hue, white), gain),
+               width=float(params.get("width", 0.25)), duration=duration,
+               direction=str(params.get("direction", "up")))
+    exposed = {"trigger": Param("trigger", shot), "hue": Param("hue", hue),
+               "white": Param("white", white), "gain": Param("gain", gain)}
+    return LightInstrument(out, exposed)
+
+
+registry.register("sweep", _make_sweep)
+
+
+_SPARKLE_PARAMS = frozenset({"hue", "white", "seed", "rate", "decay", "density", "gain"})
+
+
+def _make_sparkle(**params) -> LightInstrument:
+    unknown = set(params) - _SPARKLE_PARAMS
+    if unknown:                    # reject typo'd manifest params, don't discard them
+        raise KeyError(f"unknown sparkle param(s) {sorted(unknown)} "
+                       f"(known: {sorted(_SPARKLE_PARAMS)})")
+    density = Const(float(params.get("density", 0.0)))
+    hue = Const(float(params.get("hue", 0.0)))
+    white = Const(float(params.get("white", 0.0)))
+    gain = Const(float(params.get("gain", 1.0)))
+    out = Sparkle(density, Product(ColorMix(hue, white), gain),
+                  seed=int(params.get("seed", 0)),
+                  rate=float(params.get("rate", 8.0)),
+                  decay=float(params.get("decay", 0.15)))
+    exposed = {"density": Param("density", density), "hue": Param("hue", hue),
+               "white": Param("white", white), "gain": Param("gain", gain)}
+    return LightInstrument(out, exposed)
+
+
+registry.register("sparkle", _make_sparkle)
+
+
+_CHASE_PARAMS = frozenset({"hue", "white", "segments", "rate", "gain"})
+
+
+def _make_chase(**params) -> LightInstrument:
+    unknown = set(params) - _CHASE_PARAMS
+    if unknown:                    # reject typo'd manifest params, don't discard them
+        raise KeyError(f"unknown chase param(s) {sorted(unknown)} "
+                       f"(known: {sorted(_CHASE_PARAMS)})")
+    shot = Shot(0.0, -1.0, 0.0)    # a trigger above 0 runs it, 0 stops it
+    # The build rate is the maximum (steps per second); the settable `rate` is a
+    # 0..1 scale on it, so a cc lane (0..1) can slow or freeze the chase.
+    scale = Const(1.0)
+    hue = Const(float(params.get("hue", 0.0)))
+    white = Const(float(params.get("white", 0.0)))
+    gain = Const(float(params.get("gain", 1.0)))
+    out = Steps(shot, Product(ColorMix(hue, white), gain),
+                segments=int(params.get("segments", 4)),
+                rate=float(params.get("rate", 4.0)), scale=scale)
+    exposed = {"trigger": Param("trigger", shot), "rate": Param("rate", scale),
+               "hue": Param("hue", hue), "white": Param("white", white),
+               "gain": Param("gain", gain)}
+    return LightInstrument(out, exposed)
+
+
+registry.register("chase", _make_chase)
