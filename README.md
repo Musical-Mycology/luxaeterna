@@ -16,6 +16,14 @@ behind it, the embedded-devices section, and the dev-environment caveat
 (Art-Net is UDP — a NAT'd VM or WSL2 host cannot reach WLED controllers; use
 `WebSimBackend`).
 
+## Effect presets
+
+Besides `glow`, `aurora`, `bloom` and `rainbow`, a manifest can declare these
+cc-driven presets: `flash`, `fill`, `sweep`, `sparkle` and `chase`. Each has no
+note lane, so a note-on never fires them. See **[docs/presets.md](docs/presets.md)**
+for every build and settable param, a manifest example for each, and the render
+cost.
+
 ## Web LED Simulator (WebSimBackend)
 
 `WebSimBackend` is a `DMXBackend` that records DMX frames and streams them to a
